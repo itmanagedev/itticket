@@ -12,6 +12,7 @@ interface SettingsViewProps {
   company: Company | null;
   settings: AppSettings;
   onUpdateSettings: (settings: Partial<AppSettings>) => Promise<void>;
+  onRenameClient: (oldName: string, newName: string) => Promise<void>;
   users: UserProfile[];
   onCreateUser: (userData: any) => Promise<void>;
   onUpdateUser: (uid: string, data: Partial<UserProfile>) => Promise<void>;
@@ -35,6 +36,7 @@ export default function SettingsView({
   company,
   settings, 
   onUpdateSettings, 
+  onRenameClient,
   users, 
   onCreateUser, 
   onUpdateUser, 
@@ -79,6 +81,9 @@ export default function SettingsView({
   const [customCategories, setCustomCategories] = useState<string[]>(settings.customCategories || []);
   const [statusColors, setStatusColors] = useState<Record<string, string>>(settings.statusColors || {});
   const [newClientName, setNewClientName] = useState("");
+  const [editingClient, setEditingClient] = useState<string | null>(null);
+  const [editedClientName, setEditedClientName] = useState("");
+  const [isRenamingClient, setIsRenamingClient] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   
   const [editingUser, setEditingUser] = useState<string | null>(null);
@@ -339,6 +344,29 @@ export default function SettingsView({
     onUpdateSettings({ customClients: newCustom });
     setNewClientName("");
     setMessage({ type: "success", text: `Cliente ${newClientName} adicionado!` });
+  };
+
+  const handleRenameClient = async () => {
+    if (!editingClient || isRenamingClient) return;
+    const name = editedClientName.trim();
+    if (!name || name.toLocaleLowerCase() === "todos") {
+      setMessage({ type: "error", text: "Informe um nome válido para o cliente." });
+      return;
+    }
+    if (getCompanyClients().some(client => client !== editingClient && client.trim().toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      setMessage({ type: "error", text: "Este cliente já existe." });
+      return;
+    }
+    setIsRenamingClient(true);
+    try {
+      await onRenameClient(editingClient, name);
+      setEditingClient(null);
+      setMessage({ type: "success", text: "Nome do cliente atualizado!" });
+    } catch (error: any) {
+      setMessage({ type: "error", text: error.message || "Erro ao renomear cliente." });
+    } finally {
+      setIsRenamingClient(false);
+    }
   };
 
   const handleRemoveClient = (client: string) => {
@@ -1085,13 +1113,31 @@ export default function SettingsView({
               >
                 <button 
                   onClick={() => handleRemoveClient(client)}
+                  disabled={isRenamingClient}
                   className="absolute top-4 right-4 p-2 text-zinc-400 hover:text-red-500 transition-all"
                   title="Remover Cliente"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
                 <div className="flex items-center justify-between pr-8">
-                  <h3 className="text-xl font-bold text-zinc-900 dark:text-white">{client}</h3>
+                  {editingClient === client ? (
+                    <form className="flex flex-wrap items-center gap-2 min-w-0" onSubmit={event => { event.preventDefault(); handleRenameClient(); }}>
+                      <input autoFocus aria-label="Nome do cliente" value={editedClientName}
+                        onChange={event => setEditedClientName(event.target.value)} disabled={isRenamingClient}
+                        className="min-w-0 w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 dark:text-white px-3 py-2 text-sm" />
+                      <button type="submit" disabled={isRenamingClient} className="text-sm font-bold text-blue-600 dark:text-blue-400 disabled:opacity-50">
+                        {isRenamingClient ? "Salvando..." : "Salvar"}
+                      </button>
+                      <button type="button" disabled={isRenamingClient} onClick={() => setEditingClient(null)} className="text-sm text-zinc-500">Cancelar</button>
+                    </form>
+                  ) : (
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3 className="text-xl font-bold text-zinc-900 dark:text-white break-words">{client}</h3>
+                      <button type="button" aria-label={`Editar nome de ${client}`} disabled={isRenamingClient}
+                        onClick={() => { setEditingClient(client); setEditedClientName(client); }}
+                        className="p-2 text-zinc-400 hover:text-blue-500"><Pencil className="w-4 h-4" /></button>
+                    </div>
+                  )}
                   {clientLogos[client] && (
                     <img src={clientLogos[client]} alt={client} className="w-10 h-10 rounded-lg object-contain bg-zinc-50 dark:bg-zinc-800 p-1" />
                   )}
