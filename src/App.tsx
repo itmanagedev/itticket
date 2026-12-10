@@ -79,6 +79,7 @@ export default function App() {
   const [schedules, setSchedules] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [usersVersion, setUsersVersion] = useState(0);
+  const ticketMutationVersion = useRef(0);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [backups, setBackups] = useState<any[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
@@ -580,9 +581,13 @@ export default function App() {
 
     const companyId = currentCompanyId || userProfile.companyId;
     const channels: ReturnType<typeof supabase.channel>[] = [];
+    let disposed = false;
+    let ticketRequest = 0;
 
     // ── Tickets ──────────────────────────────────────────
     const fetchTickets = async () => {
+      const request = ++ticketRequest;
+      const mutationVersion = ticketMutationVersion.current;
       let q = supabase.from("tickets").select("*").order("created_at", { ascending: false });
       if (userProfile.role !== "superadmin" || selectedCompanyId) {
         q = q.eq("company_id", companyId);
@@ -590,8 +595,10 @@ export default function App() {
       if (userProfile.role === "client" && userProfile.associatedClient && userProfile.associatedClient !== "Todos") {
         q = q.eq("client", userProfile.associatedClient);
       }
-      const { data } = await q;
-      setTickets((data || []).map(mapTicket));
+      const { data, error } = await q;
+      if (!disposed && !error && request === ticketRequest && mutationVersion === ticketMutationVersion.current) {
+        setTickets((data || []).map(mapTicket));
+      }
     };
 
     fetchTickets();
@@ -711,6 +718,7 @@ export default function App() {
     }
 
     return () => {
+      disposed = true;
       channels.forEach(ch => supabase.removeChannel(ch));
     };
   }, [user, userProfile, showArchived, currentCompanyId, selectedCompanyId, usersVersion]);
@@ -955,6 +963,34 @@ export default function App() {
     }
   };
 
+  const handleRenameClient = async (oldName: string, newName: string) => {
+    if (!currentCompanyId) throw new Error("Selecione uma empresa.");
+    const companyId = currentCompanyId;
+    const { data: { session } } = await supabase.auth.getSession();
+    const response = await fetch("/api/admin/rename-client", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token}` },
+      body: JSON.stringify({ companyId, oldName, newName }),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.message || "Erro ao renomear cliente.");
+    }
+    const { settings: updatedSettings } = await response.json();
+    ticketMutationVersion.current += 1;
+    setSettings(updatedSettings);
+    setCompany(prev => prev?.id === companyId ? { ...prev, settings: updatedSettings } : prev);
+    setCompanies(prev => prev.map(company => company.id === companyId ? { ...company, settings: updatedSettings } : company));
+    setTickets(prev => prev.map(ticket => ticket.companyId === companyId && ticket.client === oldName
+      ? { ...ticket, client: newName } : ticket));
+    setSelectedTicket(prev => prev?.companyId === companyId && prev.client === oldName ? { ...prev, client: newName } : prev);
+    setUsers(prev => prev.map(profile => profile.companyId === companyId && profile.associatedClient === oldName
+      ? { ...profile, associatedClient: newName } : profile));
+    setActiveTab(prev => prev === oldName ? newName : prev);
+    setClientFilter(prev => prev === oldName ? newName : prev);
+    setUsersVersion(version => version + 1);
+  };
+
   const handleCreateUser = async (userData: any) => {
     if (!currentCompanyId) return;
     const { email, password, ...profile } = userData;
@@ -1091,13 +1127,17 @@ export default function App() {
       }
 
       const ticketRow = ticketToRow(formattedData);
-      let { error: insertError } = await supabase.from("tickets").insert(ticketRow);
+      let { data: savedRow, error: insertError } = await supabase.from("tickets").insert(ticketRow).select().single();
       if (hasMissingTicketColumnError(insertError, "in_progress_since")) {
-        ({ error: insertError } = await supabase
+        ({ data: savedRow, error: insertError } = await supabase
           .from("tickets")
-          .insert(removeUnsupportedTicketColumns(ticketRow)));
+          .insert(removeUnsupportedTicketColumns(ticketRow)).select().single());
       }
       if (insertError) throw insertError;
+      ticketMutationVersion.current += 1;
+      const savedTicket = mapTicket(savedRow);
+      setTickets(prev => [savedTicket, ...prev.filter(ticket => ticket.id !== savedTicket.id)]);
+      setCurrentPage(1);
 
       // Enviar notificações em segundo plano
       sendWebhook(formattedData as Ticket, settings, "create").catch(console.error);
@@ -1213,24 +1253,23 @@ export default function App() {
       const finalHistory = [...(originalTicket?.history || []), ...historyEntries];
 
       const ticketRow = ticketToRow({ ...formattedUpdates, history: finalHistory });
-      let { error: updateError } = await supabase
+      let { data: savedRow, error: updateError } = await supabase
         .from("tickets")
         .update(ticketRow)
-        .eq("id", ticketId);
+        .eq("id", ticketId).select().single();
       if (hasMissingTicketColumnError(updateError, "in_progress_since")) {
-        ({ error: updateError } = await supabase
+        ({ data: savedRow, error: updateError } = await supabase
           .from("tickets")
           .update(removeUnsupportedTicketColumns(ticketRow))
-          .eq("id", ticketId));
+          .eq("id", ticketId).select().single());
       }
       if (updateError) throw updateError;
+      ticketMutationVersion.current += 1;
+      const savedTicket = mapTicket(savedRow);
+      setTickets(prev => prev.map(ticket => ticket.id === ticketId ? savedTicket : ticket));
       
       if (selectedTicket?.id === ticketId) {
-        setSelectedTicket(prev => prev ? { 
-          ...prev, 
-          ...formattedUpdates, 
-          history: finalHistory
-        } : null);
+        setSelectedTicket(savedTicket);
       }
 
       const finalTicket = { ...originalTicket, ...formattedUpdates } as Ticket;
@@ -1271,6 +1310,8 @@ export default function App() {
       const { error } = await supabase.from("tickets").delete().eq("id", ticketId);
       if (error) throw error;
       toast.success("Chamado excluído com sucesso!");
+      ticketMutationVersion.current += 1;
+      setTickets(prev => prev.filter(ticket => ticket.id !== ticketId));
       setIsModalOpen(false);
     } catch (error: any) {
       console.error("Erro ao excluir chamado:", error);
@@ -1933,6 +1974,7 @@ export default function App() {
                 company={company}
                 settings={settings}
                 onUpdateSettings={handleUpdateSettings}
+                onRenameClient={handleRenameClient}
                 users={users}
                 onCreateUser={handleCreateUser}
                 onUpdateUser={handleUpdateUser}

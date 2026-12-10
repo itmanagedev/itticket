@@ -779,6 +779,27 @@ async function startServer() {
     res.json({ message: "Usuário excluído com sucesso" });
   });
 
+  app.put("/api/admin/rename-client", async (req: any, res) => {
+    if (!supabaseAdmin) return res.status(503).json({ message: "Supabase administrativo não configurado." });
+    const token = req.headers.authorization?.split(" ")[1];
+    if (!token) return res.sendStatus(401);
+    const { data: { user: caller }, error: authError } = await supabaseAdmin.auth.getUser(token);
+    if (authError || !caller) return res.sendStatus(403);
+    const { data: profile } = await supabaseAdmin.from("profiles")
+      .select("role, company_id").eq("id", caller.id).single();
+    const { companyId, oldName, newName } = req.body;
+    if (![companyId, oldName, newName].every(value => typeof value === "string" && value.trim())) {
+      return res.status(400).json({ message: "Empresa e nomes do cliente são obrigatórios." });
+    }
+    if (!profile || !["admin", "superadmin"].includes(profile.role) ||
+        (profile.role !== "superadmin" && profile.company_id !== companyId)) return res.sendStatus(403);
+    const { data, error } = await supabaseAdmin.rpc("rename_client", {
+      p_company_id: companyId, p_old_name: oldName, p_new_name: newName.trim(),
+    });
+    if (error) return res.status(400).json({ message: error.message });
+    res.json({ settings: data });
+  });
+
   app.put("/api/admin/update-settings", async (req: any, res) => {
     if (!supabaseAdmin) {
       return res.status(503).json({ message: "SUPABASE_SERVICE_ROLE_KEY não configurada no servidor." });
